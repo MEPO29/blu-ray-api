@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bluray-collection-api"
+version = "0.1.0"
+description = "A small REST API for your blu-ray.com movie collection, fed by the site's own export."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.110",
+  "starlette>=1.10",  # CORS allow_private_network, for the bookmarklet
+  "uvicorn>=0.29",
+  "python-multipart>=0.0.9",
+  "beautifulsoup4>=4.12",
+  "lxml>=5.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx2"]
+
+[project.scripts]
+bluray-collection-api = "bluray_collection.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
