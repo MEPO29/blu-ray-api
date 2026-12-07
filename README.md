@@ -251,3 +251,7 @@ You can also run the server with uvicorn directly:
 pip install -e ".[dev]"
 pytest
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
