@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import csv
+import html
 import io
 import re
 from collections import Counter, defaultdict
@@ -20,6 +21,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 from .models import MediaFormat
 from .normalize import (
     RUNTIME_WITH_UNIT,
+    SITE,
     ProductRef,
     alnum,
     clean_text,
@@ -75,6 +77,10 @@ class Item:
     runtime_minutes: int | None = None
     ref: ProductRef | None = None
     cover_url: str | None = None
+    rating: float | None = None
+    poster_url: str | None = None
+    movie_url: str | None = None
+    edition_ref: ProductRef | None = None  # the release shown beside a movie; never merges movies
     extra: dict[str, str] = field(default_factory=dict)
 
 
@@ -103,8 +109,30 @@ def parse_export(data: bytes) -> ParseResult:
         )
     stripped = text.lstrip()
     if stripped.startswith("<") and _HTML_TAG.search(stripped[:8192]):
+        csv_text = extract_exporter_csv(data)
+        if csv_text is not None:
+            return parse_delimited(csv_text.decode("utf-8"))
         return parse_html(data)
     return parse_delimited(text)
+
+
+_EXPORTER_HEADER = re.compile(r"<b>\s*(Title,\s*Studio,[^<]*?)\s*</b>\s*<br\s*/?>", re.IGNORECASE)
+_NOT_A_LINE_BREAK = re.compile(r"<(?!br\b)", re.IGNORECASE)
+
+
+def extract_exporter_csv(data: bytes) -> bytes | None:
+    """blu-ray.com's "export as CSV" link does not download a file: it opens a page called
+    "Very simple CSV exporter" that prints the CSV as text, one row per line. Returns that CSV,
+    or None when `data` is not such a page."""
+    text = decode_text(data)
+    match = _EXPORTER_HEADER.search(text)
+    if not match:
+        return None
+    body = text[match.end():]
+    if end := _NOT_A_LINE_BREAK.search(body):  # the rows end where the page's markup resumes
+        body = body[: end.start()]
+    rows = [line.strip() for line in html.unescape(re.sub(r"<br\s*/?>", "\n", body, flags=re.I)).split("\n")]
+    return "\n".join([match.group(1), *filter(None, rows)]).encode("utf-8")
 
 
 def decode_text(data: bytes) -> str:
@@ -388,6 +416,9 @@ def parse_html(data: bytes) -> ParseResult:
     soup = BeautifulSoup(data, "lxml")
     for tag in soup(["script", "style", "noscript", "template"]):
         tag.decompose()
+    hybrid = _items_from_hybrid(soup)
+    if hybrid.items:
+        return hybrid
     result = _items_from_product_links(soup)
     if result.items:
         return result
@@ -406,6 +437,70 @@ def parse_html(data: bytes) -> ParseResult:
             "make sure you were signed in and the page shows your collection."
         ],
     )
+
+
+_RATING_TEXT = re.compile(r"\d{1,2}\.\d")
+_YEAR_RUNTIME = re.compile(r"\b(1[89]\d\d|20\d\d)\b\s*\|\s*(\d{1,3})\s*min", re.I)
+
+
+def _absolute(url: str | None) -> str | None:
+    url = (url or "").strip()
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith("/"):
+        return SITE + url
+    return url or None
+
+
+def _items_from_hybrid(soup: BeautifulSoup) -> ParseResult:
+    """The collection's "hybrid" view: one row per *movie* (poster, title, year | runtime, a
+    star rating) with the release you own beside it. Several movies can share one release
+    (a box set), so rows are never merged by the release link."""
+
+    def is_row(tr: Tag) -> bool:
+        return bool(tr.select_one("div.product_rating") and tr.select_one("a.noline h3"))
+
+    rows = [tr for tr in soup.find_all("tr") if is_row(tr) and not any(is_row(t) for t in tr.find_all("tr"))]
+    items = []
+    for tr in rows:
+        raw_title = clean_text(tr.select_one("a.noline h3").get_text(" ", strip=True))
+        if not raw_title:
+            continue
+        title, _, _ = split_title(raw_title)
+        info = _YEAR_RUNTIME.search(" ".join(tr.get_text(" ", strip=True).split()))
+        edition = next(
+            ((a, ref) for a in tr.find_all("a", href=True) if (ref := parse_product_url(a["href"]))), None
+        )
+        rating = next(
+            (
+                float(text)
+                for el in tr.select("div.product_rating, div.product_rating *")
+                if not el.find(True) and _RATING_TEXT.fullmatch(text := el.get_text(strip=True))
+            ),
+            None,
+        )
+        # the rating number sits beside the stars, not always inside the rating div
+        if rating is None:
+            rating = next(
+                (float(t) for s in tr.find_all(string=True) if _RATING_TEXT.fullmatch(t := s.strip())), None
+            )
+        poster = tr.select_one("div.figure img")
+        cover = edition[0].find("img") if edition else None
+        link = tr.select_one("a.noline")
+        items.append(
+            Item(
+                title=title or raw_title,
+                year=int(info.group(1)) if info else None,
+                runtime_minutes=int(info.group(2)) if info else None,
+                format=format_from_ref(edition[1]) if edition else None,
+                rating=rating,
+                poster_url=_absolute(poster.get("src")) if poster else None,
+                movie_url=_absolute(link.get("href")),
+                cover_url=_absolute(cover.get("src")) if cover else None,
+                edition_ref=edition[1] if edition else None,
+            )
+        )
+    return ParseResult("html-hybrid", items, {}, [])
 
 
 def _items_from_product_links(soup: BeautifulSoup) -> ParseResult:

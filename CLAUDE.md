@@ -1,0 +1,2 @@
+- Don't re-save exports from a spreadsheet app before importing them.
+- Don't import a saved collection page and the CSV export for the same movies.

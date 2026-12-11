@@ -251,3 +251,64 @@ def test_page_without_a_collection():
     result = parse_export(b"<html><body><p>Please sign in.</p></body></html>")
     assert result.items == []
     assert any("signed in" in w for w in result.warnings)
+
+
+# --- the collection's "hybrid" view: one row per movie, box sets share one release ---------
+
+def _hybrid_row(title, path, year, minutes, edition, rating):
+    return (
+        f'<tr><td><div class="figure"><a href="https://www.blu-ray.com/{path}/">'
+        f'<img src="https://images.static-bluray.com/products/20/1_1_small.jpg"></a></div></td>'
+        f'<td><table><tr><td><a class="noline" href="https://www.blu-ray.com/{path}/"><h3>{title}</h3></a>'
+        f'</td></tr></table><small>{year} | {minutes} min</small></td>'
+        f'<td><a href="https://www.blu-ray.com/movies/{edition}/"><img src="//images.static-bluray.com/movies/covers/9_small.jpg">'
+        f'</a></td><td><table><tr><td><div class="product_rating"><div class="average_rating"></div></div></td>'
+        f'<td>{rating}</td></tr></table></td></tr>'
+    )
+
+
+HYBRID_PAGE = (
+    "<html><body><table>"
+    + _hybrid_row("Lolita", "Lolita/22062", 1962, 152, "The-Complete-Kubrick-4K-Blu-ray/414989", "7.4")
+    + _hybrid_row("The Shining", "The-Shining/18398", 1980, 144, "The-Complete-Kubrick-4K-Blu-ray/414989", "8.8")
+    + _hybrid_row("Fantastic Mr. Fox", "Fantastic-Mr-Fox/20870", 2009, 87, "Fantastic-Mr-Fox-Blu-ray/239073", "8.2")
+    + "</table></body></html>"
+)
+
+
+def test_hybrid_page_has_one_movie_per_row_even_when_a_box_set_is_shared():
+    result = parse_export(HYBRID_PAGE.encode())
+    assert result.kind == "html-hybrid"
+    assert [i.title for i in result.items] == ["Lolita", "The Shining", "Fantastic Mr. Fox"]
+    lolita = result.items[0]
+    assert (lolita.year, lolita.runtime_minutes, lolita.rating) == (1962, 152, 7.4)
+    assert lolita.format is F.UHD_4K and result.items[2].format is F.BLURAY
+    assert lolita.movie_url == "https://www.blu-ray.com/Lolita/22062/"
+    assert lolita.cover_url == "https://images.static-bluray.com/movies/covers/9_small.jpg"
+    assert lolita.edition_ref.id == 414989 and lolita.ref is None  # so the two Kubrick rows stay apart
+
+
+# --- blu-ray.com's "CSV exporter" prints the CSV inside a web page -----------------------
+
+EXPORTER_PAGE = (
+    "<!DOCTYPE html><html><body><h2>Very simple CSV exporter</h2><br>\n"
+    "Successfully exported a comma separated CSV list of 2. 0 couldn't be exported.<br><br>\n"
+    "<b>Title, Studio, Country code, UPC, EAN, ASIN, Release date, Slipcover, Casing, Memorabilia, "
+    "Blu-ray discs, DVD discs, Digital copy, Date added, Watched, Comment, Retailer, Price, Price comment</b><br>"
+    '"Amadeus 4K","Warner Bros.",US,883929794430,0883929794430,B0DQQG27VR,February 25 2025,1,'
+    "Standard Blu-ray case,0,1,0,1,November 24 2026,0,,,,<br>\n"
+    '"Paris, Texas 4K","Criterion",US,715515306010,0715515306010,B0DH8MLQHK,December 3 2024,0,'
+    "DigiPack,0,2,0,0,January 5 2026,1,Great transfer,Barnes &amp; Noble,$24.99,50% off<br>\n"
+    '<div style="height: 20px"></div><table><tr><td>menu</td></tr></table></body></html>'
+)
+
+
+def test_csv_printed_inside_the_exporter_page():
+    from bluray_collection.parsers import extract_exporter_csv, is_bluray_com_export
+
+    csv_bytes = extract_exporter_csv(EXPORTER_PAGE.encode())
+    assert is_bluray_com_export(csv_bytes)
+    result = parse_export(EXPORTER_PAGE.encode())
+    assert [(i.title, i.format) for i in result.items] == [("Amadeus", F.UHD_4K), ("Paris, Texas", F.UHD_4K)]
+    assert result.items[1].retailer == "Barnes & Noble" and result.items[1].upc == "715515306010"
+    assert extract_exporter_csv(b"<html><body>not an export</body></html>") is None

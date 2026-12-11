@@ -15,6 +15,7 @@ NONE_UNLESS_SET = (
     "title", "format", "year", "studio", "country", "release_date", "added_date", "upc", "ean", "asin",
     "casing", "slipcover", "memorabilia", "digital_copy", "bluray_discs", "dvd_discs", "watched",
     "retailer", "price", "price_comment", "comment", "runtime_minutes", "bluray_id", "url", "cover_url",
+    "rating", "poster_url", "movie_url",
 )
 
 
@@ -60,6 +61,7 @@ def test_lists_movies_sorted_by_title_ignoring_articles(client):
         "bluray_id": 400505,
         "url": "https://www.blu-ray.com/movies/Ben-Hur-4K-Blu-ray/400505/",
         "extra": {},
+        "films": [],
         "sources": ["collection.csv"],
     }
 
@@ -143,6 +145,7 @@ def test_export_movie(export_client):
         "dvd_discs": 0,
         "watched": False,
         "extra": {},
+        "films": [],
         "sources": ["collection.csv"],
     }
 
@@ -276,3 +279,44 @@ def test_api_key(data_dir):
     assert client.get("/movies", headers={"X-API-Key": "s3cret"}).status_code == 200
     assert client.post("/import/reload").status_code == 401
     assert client.get("/health").status_code == 200
+
+
+def test_hybrid_page_import_keeps_every_movie_and_sorts_by_rating(tmp_path):
+    from tests.test_parsers import HYBRID_PAGE
+    (tmp_path / "collection-hybrid.html").write_text(HYBRID_PAGE, encoding="utf-8")
+    with TestClient(create_app(data_dir=tmp_path)) as client:
+        body = client.get("/movies?sort=rating&order=desc").json()
+        assert body["total"] == 3
+        assert [m["title"] for m in body["items"]] == ["The Shining", "Fantastic Mr. Fox", "Lolita"]
+        assert body["items"][0]["bluray_id"] == 414989
+
+
+def test_bookmarklet_endpoint_accepts_the_exporter_page(tmp_path):
+    from tests.test_parsers import EXPORTER_PAGE
+    with TestClient(create_app(data_dir=tmp_path, api_key="")) as client:
+        reply = client.post("/import/bluray-com?category=7", content=EXPORTER_PAGE.encode())
+        assert reply.status_code == 200 and reply.json()["total"] == 2
+        assert (tmp_path / reply.json()["file"]).read_text().startswith("Title, Studio")
+
+
+def test_films_from_the_collection_page_are_merged_into_their_release(tmp_path):
+    from tests.test_parsers import HYBRID_PAGE
+    csv = (
+        "Title, Studio, Country code, UPC, EAN, ASIN, Release date, Slipcover, Casing, Memorabilia, "
+        "Blu-ray discs, DVD discs, Digital copy, Date added, Watched, Comment, Retailer, Price, Price comment\n"
+        '"The Complete Kubrick 4K","Warner Bros.",US,715515337717,0715515337717,B0X,March 1 2022,0,'
+        "Standard Blu-ray case,0,10,0,1,January 3 2026,0,,,,\n"
+        '"Fantastic Mr. Fox","Criterion",US,715515225717,9781681435459,1681435454,April 2 2019,0,'
+        "DigiPack,0,1,0,0,January 2 2026,0,,,,\n"
+    )
+    (tmp_path / "export.csv").write_text(csv, encoding="utf-8")
+    (tmp_path / "page.html").write_text(HYBRID_PAGE, encoding="utf-8")  # Lolita + Shining (Kubrick), Mr. Fox
+    with TestClient(create_app(data_dir=tmp_path, api_key="")) as client:
+        body = client.get("/movies?sort=title").json()
+        assert body["total"] == 2  # two releases, not three films
+        kubrick, fox = body["items"]
+        assert kubrick["title"] == "The Complete Kubrick" and kubrick["upc"] == "715515337717"
+        assert [f["title"] for f in kubrick["films"]] == ["Lolita", "The Shining"]
+        assert (kubrick["year"], kubrick["runtime_minutes"], kubrick["rating"]) == (1962, 296, 8.1)
+        assert (fox["year"], fox["runtime_minutes"], fox["rating"]) == (2009, 87, 8.2)
+        assert fox["poster_url"] and fox["studio"] == "Criterion"

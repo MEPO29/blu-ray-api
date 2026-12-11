@@ -20,10 +20,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx2"]
+mcp = ["mcp>=2.3", "httpx>=0.27"]
+dev = ["pytest>=8", "httpx2", "mcp>=2.3"]
 
 [project.scripts]
 bluray-collection-api = "bluray_collection.__main__:main"
+bluray-collection-mcp = "bluray_collection.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
