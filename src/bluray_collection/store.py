@@ -15,14 +15,15 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
-from .models import CollectionStatus, MediaFormat, Movie, SourceReport, Stats
-from .normalize import alnum, fold, gtin_key, normalize_upc, sort_title
+from .local import LOCAL_DIR, LOCAL_SOURCE, LocalAddition, LocalLists, WishlistItem
+from .models import CollectionStatus, Film, MediaFormat, Movie, SourceReport, Stats
+from .normalize import alnum, deslugify, fold, gtin_key, normalize_upc, sort_title, split_title
 from .parsers import Item, UnsupportedFileError, parse_export
 
 SUPPORTED_SUFFIXES = (".csv", ".tsv", ".txt", ".html", ".htm")
 ARCHIVE_DIR = "archive"
 # Item fields that Movie has under the same name (`ref` becomes `bluray_id` and `url`).
-_PLAIN_FIELDS = [f.name for f in dataclasses.fields(Item) if f.name not in ("ref", "extra")]
+_PLAIN_FIELDS = [f.name for f in dataclasses.fields(Item) if f.name not in ("ref", "edition_ref", "extra")]
 
 
 class EmptyExportError(ValueError):
@@ -45,12 +46,14 @@ class SortField(str, Enum):
     format = "format"
     year = "year"
     runtime = "runtime"
+    rating = "rating"
 
 
 @dataclass(eq=False)
 class _Entry:
     item: Item
     sources: list[str] = field(default_factory=list)
+    films: list[Item] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,7 @@ class CollectionStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._snapshot = _Snapshot()
+        self.local = LocalLists(self.data_dir / LOCAL_DIR)
 
     # --- loading ---------------------------------------------------------------------------
 
@@ -87,9 +91,16 @@ class CollectionStore:
             and path.suffix.lower() in SUPPORTED_SUFFIXES
         )
 
+    def _load_all(self) -> _Snapshot:
+        try:
+            additions, problem = self.local.additions(), None
+        except Exception as exc:  # a hand-edited, broken file must not hide the exports
+            additions, problem = [], f"Could not read it: {exc}"
+        return _load(self.export_files(), additions, problem)
+
     def reload(self) -> CollectionStatus:
         with self._lock:
-            self._snapshot = _load(self.export_files())
+            self._snapshot = self._load_all()
         return self.status()
 
     def import_files(
@@ -111,7 +122,7 @@ class CollectionStore:
                 self._archive(self.export_files())
             for filename, kind, data in checked:
                 self._write(self._safe_name(filename, kind), data)
-            self._snapshot = _load(self.export_files())
+            self._snapshot = self._load_all()
         return self.status()
 
     def import_export(self, data: bytes, name: str) -> tuple[str, CollectionStatus]:
@@ -132,7 +143,7 @@ class CollectionStore:
             else:
                 filename = self._safe_name(name, result.kind)
             self._write(filename, data)
-            self._snapshot = _load(self.export_files())
+            self._snapshot = self._load_all()
         return filename, self.status()
 
     def _overlapping_file(self, keys: set[str]) -> Path | None:
@@ -178,6 +189,37 @@ class CollectionStore:
         temporary = self.data_dir / f".{name}.tmp"
         temporary.write_bytes(data)
         os.replace(temporary, self.data_dir / name)
+
+    # --- local additions -------------------------------------------------------------------
+
+    def add_local(self, **fields: object) -> tuple[LocalAddition, Movie | None]:
+        """Record a movie in the local additions list; returns it and the movie it became."""
+        entry = self.local.add_addition(**fields)
+        with self._lock:
+            self._snapshot = self._load_all()
+        return entry, self.movie_for_addition(entry.id)
+
+    def remove_local(self, entry_id: str) -> LocalAddition | None:
+        entry = self.local.remove_addition(entry_id)
+        if entry is not None:
+            with self._lock:
+                self._snapshot = self._load_all()
+        return entry
+
+    def movie_for_addition(self, entry_id: str) -> Movie | None:
+        """The collection movie a local addition is part of (possibly merged with an export)."""
+        return next(
+            (m for m in self._snapshot.movies if m.extra.get(LOCAL_ID_KEY) == entry_id), None
+        )
+
+    def owned_matches(self, wish: WishlistItem) -> list[Movie]:
+        """Movies you own with the same barcode or ASIN as a wishlist item."""
+        codes = {gtin_key(code) for code in (wish.upc, wish.ean) if code}
+        return [
+            m for m in self._snapshot.movies
+            if (codes and codes & self._snapshot.barcodes.get(m.id, set()))
+            or (wish.asin and m.asin == wish.asin)
+        ]
 
     # --- reading ---------------------------------------------------------------------------
 
@@ -273,8 +315,14 @@ def _matcher(snapshot: _Snapshot, q: str) -> Callable[[Movie], bool]:
     return matches
 
 
-def _load(files: list[Path]) -> _Snapshot:
+LOCAL_ID_KEY = "local_addition_id"
+
+
+def _load(
+    files: list[Path], additions: Iterable[LocalAddition] = (), additions_problem: str | None = None
+) -> _Snapshot:
     merger = _Merger()
+    films: list[tuple[Item, str]] = []
     reports = []
     for path in files:
         try:
@@ -287,8 +335,11 @@ def _load(files: list[Path]) -> _Snapshot:
                 SourceReport(file=path.name, kind="unreadable", items=0, warnings=[f"Could not read it: {exc}"])
             )
             continue
-        for item in result.items:
-            merger.add(item, path.name)
+        if result.kind == "html-hybrid":
+            films.extend((item, path.name) for item in result.items)
+        else:
+            for item in result.items:
+                merger.add(item, path.name)
         reports.append(
             SourceReport(
                 file=path.name,
@@ -298,6 +349,24 @@ def _load(files: list[Path]) -> _Snapshot:
                 warnings=result.warnings,
             )
         )
+    additions = list(additions)
+    for addition in additions:
+        merger.add(_addition_item(addition), LOCAL_SOURCE)
+    if additions or additions_problem:
+        reports.append(
+            SourceReport(
+                file=f"{LOCAL_DIR}/additions.json", kind="local", items=len(additions),
+                warnings=[additions_problem] if additions_problem else [],
+            )
+        )
+    unmatched = _attach_films(merger, films)
+    if unmatched:
+        for report in reports:
+            if report.kind == "html-hybrid":
+                report.warnings.append(
+                    f"{len(unmatched)} film(s) belong to no release in your CSV export and are listed "
+                    f"as movies of their own, e.g. {unmatched[0]!r}."
+                )
     movies = tuple(_to_movies(merger.entries))
     return _Snapshot(
         movies=movies,
@@ -307,6 +376,36 @@ def _load(files: list[Path]) -> _Snapshot:
         sources=tuple(reports),
         loaded_at=datetime.now(timezone.utc),
     )
+
+
+def _addition_item(addition: LocalAddition) -> Item:
+    fields = addition.model_dump(exclude={"id"})
+    return Item(**fields, extra={LOCAL_ID_KEY: addition.id})
+
+
+def _attach_films(merger: "_Merger", films: list[tuple[Item, str]]) -> list[str]:
+    """Put each film of the collection page on the release it came in (found by the release's
+    name, which blu-ray.com puts in the film's link). Films whose release is not among the
+    other files stay movies of their own. Returns the titles of those."""
+    releases: dict[str, list[_Entry]] = {}
+    for entry in merger.entries:
+        releases.setdefault(alnum(split_title(entry.item.title)[0] or ""), []).append(entry)
+    unmatched = []
+    for film, source in films:
+        target = None
+        if film.edition_ref is not None:
+            title, fmt, _ = split_title(deslugify(film.edition_ref.slug))
+            candidates = releases.get(alnum(title or ""), [])
+            narrowed = [e for e in candidates if fmt is None or e.item.format in (None, fmt)]
+            target = (narrowed or candidates or [None])[0]
+        if target is None:
+            merger.add(film, source)
+            unmatched.append(film.title)
+            continue
+        target.films.append(film)
+        if source not in target.sources:
+            target.sources.append(source)
+    return unmatched
 
 
 def _item_keys(items: list[Item]) -> set[str]:
@@ -386,17 +485,46 @@ def _to_movies(entries: list[_Entry]) -> list[Movie]:
             fingerprint = f"{fold(item.title or '')}|{item.year or ''}|{item.format.value if item.format else ''}"
             base = "t-" + hashlib.sha1(fingerprint.encode()).hexdigest()[:10]
         seen[base] += 1
+        ref = item.ref or item.edition_ref
+        film_models = [
+            Film(
+                title=f.title or "", year=f.year, runtime_minutes=f.runtime_minutes, rating=f.rating,
+                poster_url=f.poster_url, movie_url=f.movie_url,
+            )
+            for f in sorted(entry.films, key=lambda f: (f.year or 0, f.title or ""))
+        ]
+        fills = _from_films(entry.films)
         movies.append(
             Movie(
                 id=base if seen[base] == 1 else f"{base}-{seen[base]}",
-                **{name: getattr(item, name) for name in _PLAIN_FIELDS},
-                bluray_id=item.ref.id if item.ref else None,
-                url=item.ref.url if item.ref else None,
+                **{name: getattr(item, name) if getattr(item, name) is not None else fills.get(name)
+                   for name in _PLAIN_FIELDS},
+                films=film_models,
+                bluray_id=ref.id if ref else None,
+                url=ref.url if ref else None,
                 extra=item.extra,
                 sources=list(entry.sources),
             )
         )
     return movies
+
+
+def _from_films(films: list[Item]) -> dict[str, object]:
+    """What a release gets from its films: with one film, that film's year, runtime, rating,
+    poster and page; with several, the earliest year, the total runtime and the average rating."""
+    if not films:
+        return {}
+    years = [f.year for f in films if f.year]
+    runtimes = [f.runtime_minutes for f in films]
+    ratings = [f.rating for f in films if f.rating is not None]
+    fills: dict[str, object] = {
+        "year": min(years) if years else None,
+        "runtime_minutes": sum(runtimes) if all(runtimes) else None,
+        "rating": round(sum(ratings) / len(ratings), 1) if ratings else None,
+    }
+    if len(films) == 1:
+        fills.update(poster_url=films[0].poster_url, movie_url=films[0].movie_url)
+    return fills
 
 
 _FORMAT_ORDER = {fmt: index for index, fmt in enumerate(MediaFormat)}
@@ -413,6 +541,7 @@ def _sorted(movies: list[Movie], sort: SortField, descending: bool) -> list[Movi
         SortField.format: lambda m: _FORMAT_ORDER[m.format] if m.format else None,
         SortField.year: lambda m: m.year,
         SortField.runtime: lambda m: m.runtime_minutes,
+        SortField.rating: lambda m: m.rating,
     }
     key = keys[sort]
     present = [m for m in by_title if key(m) is not None]

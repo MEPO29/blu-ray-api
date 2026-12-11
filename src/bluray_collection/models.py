@@ -17,6 +17,17 @@ class MediaFormat(str, Enum):
     DIGITAL = "Digital"
 
 
+class Film(BaseModel):
+    """One film inside a release, from your collection page (a box set holds several)."""
+
+    title: str
+    year: int | None = None
+    runtime_minutes: int | None = None
+    rating: float | None = Field(None, description="blu-ray.com's rating of the film, 0-10.")
+    poster_url: str | None = None
+    movie_url: str | None = Field(None, description="The film's page on blu-ray.com.")
+
+
 class Movie(BaseModel):
     id: str = Field(
         description=(
@@ -48,7 +59,20 @@ class Movie(BaseModel):
     runtime_minutes: int | None = None
     bluray_id: int | None = Field(None, description="The product's id on blu-ray.com.")
     url: str | None = Field(None, description="The product's page on blu-ray.com.")
-    cover_url: str | None = None
+    cover_url: str | None = Field(None, description="Cover of the release you own.")
+    rating: float | None = Field(
+        None, description="blu-ray.com's rating of the film, 0-10 (collection page only)."
+    )
+    poster_url: str | None = Field(None, description="The film's poster (collection page only).")
+    movie_url: str | None = Field(None, description="The film's page on blu-ray.com (collection page only).")
+    films: list[Film] = Field(
+        default_factory=list,
+        description=(
+            "The films on this release, when your collection page is imported too. For a release "
+            "with several, `year` is the earliest film's, `runtime_minutes` the total and `rating` "
+            "the average."
+        ),
+    )
     extra: dict[str, str] = Field(
         default_factory=dict,
         description="Columns from your export that this API does not interpret, verbatim.",
@@ -67,7 +91,9 @@ class MovieList(BaseModel):
 
 class SourceReport(BaseModel):
     file: str
-    kind: str = Field(description="How the file was read: csv, html-links, html-table or unsupported.")
+    kind: str = Field(
+        description="How the file was read: csv, html-hybrid, html-links, html-table, local (movies added on this computer) or unsupported."
+    )
     items: int = Field(description="Movies read from this file, before merging duplicates.")
     columns: dict[str, str | None] = Field(
         default_factory=dict,

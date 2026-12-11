@@ -40,7 +40,21 @@ you want and import the files together. A release that shows up in two exports i
 Don't open the CSV in a spreadsheet app and re-save it before importing: spreadsheets turn
 barcodes into numbers like `8.83929E+11` and drop leading zeros.
 
-If you can't get a CSV, a collection page saved from your browser (*Save Page As… → Webpage,
+If the export link doesn't download anything for you, use the collection page itself. The
+"hybrid" view (`collection.php?u=<your id>&action=hybrid`) lists one row per *movie* with its
+year, runtime, poster, the cover of the release you own and a rating. Save it with *Save Page As…
+→ Webpage, HTML only* (the list is paged at 40, so save each page) and import the files. Each
+row stays its own movie, even when several movies share one box set, and gets `rating`,
+`poster_url` and `movie_url`. `url`/`bluray_id` point to the release you own.
+
+**Use it together with the CSV.** Keep the CSV export and the saved hybrid pages in the data
+folder: each film is put on the release it came in (matched by the release's name), so your
+releases keep their barcodes, studio and casing and gain `year`, `runtime_minutes`, `rating` and a
+`films` list. A release with several films (a box set) gets the earliest year, the total runtime
+and the average rating, and each film is listed under `films`. Films whose release isn't in your
+CSV stay movies of their own (`/import/status` says so).
+
+Other than that, a collection page saved from your browser (*Save Page As… → Webpage,
 HTML only*) can be imported too. Don't import both for the same movies, though. The CSV carries
 no blu-ray.com product ids and a saved page carries no barcodes, so nothing would match them up
 and each movie would appear twice.
@@ -98,14 +112,17 @@ Download the export from blu-ray.com as usual. Within a few seconds the server i
 2. Open your collection on blu-ray.com, signed in, with the category you want showing.
 3. Click the bookmark.
 
-It downloads the CSV export in that tab, the same as clicking the export link yourself, and
-sends it to `POST /import/bluray-com?category=<id>`. That endpoint follows the same
+It finds your category from the page's own *Export* link, requests the CSV export in that tab,
+and sends it to `POST /import/bluray-com?category=<id>`. That endpoint follows the same
 replace-or-add rule as the watcher. An alert then shows the new total, or the error.
 
 Caveats:
 
-- **Not tested on the live site.** It was tested only against this server, since blu-ray.com
-  can't be reached from where it was built. If it doesn't work, use the Downloads folder instead.
+- **The site shows the CSV, it doesn't download it.** blu-ray.com's "Export as CSV" link opens a
+  page that prints the CSV as text, so nothing lands in your Downloads folder. The API reads the CSV
+  out of that page. Saving it as HTML only from the browser works too.
+- **Checked against the live site** for the page and the extraction; the final step (the browser
+  calling your local server) needs the local-network permission below.
 - **Browser prompts.** Chrome and Edge may ask whether blu-ray.com may connect to devices on
   your local network. Allow it, or the import fails with "Could not reach your collection API".
 - **Possible blocking.** If blu-ray.com sets a strict Content Security Policy, the browser
@@ -138,7 +155,7 @@ Caveats:
 | `casing`               | Text in the packaging, e.g. `steelbook` or `digipack`                                          |
 | `watched`              | `true` or `false` (movies marked neither way match neither)                                   |
 | `year`, `year_from`, `year_to` | The film's year, where known (the CSV export doesn't include it)                      |
-| `sort`                 | `title` (default, ignores a leading "The/A/An"), `added_date`, `release_date`, `studio`, `format`, `year`, `runtime` |
+| `sort`                 | `title` (default, ignores a leading "The/A/An"), `added_date`, `release_date`, `studio`, `format`, `year`, `runtime`, `rating` |
 | `order`                | `asc` (default) or `desc`; movies missing the sort value always come last                      |
 | `limit`, `offset`      | Paging: `limit` is 1–1000 (default 100)                                                        |
 
@@ -203,6 +220,99 @@ counts every match. A movie looks like this (from `examples/sample-collection.cs
 The export has no film year, runtime, blu-ray.com link or cover, so `year`, `runtime_minutes`,
 `bluray_id`, `url` and `cover_url` stay `null` for CSV imports. Any column the API doesn't know
 ends up in `extra`, verbatim and under its own name.
+
+## Using it from an AI agent (MCP)
+
+`bluray-collection-mcp` serves the same collection to AI agents (Claude Code, Claude Desktop or
+any other MCP client) over stdio. It reads the same data folder as the REST API, and the REST API
+doesn't need to be running.
+
+```bash
+pip install -e ".[mcp]"
+claude mcp add bluray-collection -- "$PWD/.venv/bin/bluray-collection-mcp" --data-dir "$PWD/data"
+```
+
+For Claude Desktop, add it under `mcpServers` in `claude_desktop_config.json`, with absolute
+paths:
+
+```json
+{
+  "mcpServers": {
+    "bluray-collection": {
+      "command": "/path/to/bluray-collection-api/.venv/bin/bluray-collection-mcp",
+      "args": ["--data-dir", "/path/to/bluray-collection-api/data"]
+    }
+  }
+}
+```
+
+| Tool                    | What it does                                                                 |
+|-------------------------|------------------------------------------------------------------------------|
+| `search_collection`     | Same filters and sorting as `GET /movies`; returns a short summary per movie |
+| `get_movie`             | Everything known about one movie                                             |
+| `collection_stats`      | Same as `GET /stats`                                                         |
+| `reload_collection`     | Re-read the data folder after a fresh export                                 |
+| `add_to_collection`     | Record a new purchase locally (see below)                                    |
+| `list_local_additions`, `remove_local_addition` | The locally added movies                             |
+| `add_to_wishlist`, `list_wishlist`, `remove_from_wishlist` | A wishlist, with what you already own matched by barcode or ASIN |
+
+**Additions stay on this computer.** blu-ray.com can't be written to, so `add_to_collection`
+saves the movie in `data/local/additions.json`. From then on it's part of your collection here
+(in the MCP tools and in `/movies`, with `"local additions"` in `sources`) until you remove it.
+Add it on blu-ray.com yourself to keep your account in step. Once a fresh export has it under
+the same barcode, the two merge into one movie, and `list_local_additions` shows
+`also_in_export: true` so you know the local entry can go. An addition without a barcode can't be
+matched up, so it would show twice.
+
+Adding refuses a barcode or ASIN you already own (unless `allow_same_barcode` is set), and lists
+owned titles that look similar. Owning a film on Blu-ray and 4K is normal, so a similar title
+doesn't stop it.
+
+The wishlist is `data/local/wishlist.json`. Neither file is an export, so imports never archive
+or replace them.
+
+If the REST API is running too, call `POST /import/reload` to have it pick up additions made
+through MCP.
+
+### Deals
+
+| Tool                  | What it does                                                                    |
+|-----------------------|---------------------------------------------------------------------------------|
+| `price_sources`       | Which stores are set up, and how to add the others                              |
+| `check_prices`        | Prices for one release (a movie you own, a wishlist item, or any title/barcode/ASIN), cheapest first |
+| `find_wishlist_deals` | Prices for your wishlist; items at or under their `max_price` come first         |
+| `find_upgrades`       | 4K editions of movies you own only on Blu-ray or DVD (`limit`/`offset` to go through them all) |
+
+These only read public prices. Nothing is bought, and no account is used. Where prices come
+from:
+
+| Source | Setup | How it matches |
+|--------|-------|----------------|
+| **Gruv**, **Deep Discount** (on by default) | None | The store's own product search. Deep Discount puts the barcode in each product's address, so a release you own matches exactly; Gruv matches by title |
+| Other Shopify stores, e.g. `vinegarsyndrome.com`, `severinfilms.com` | Add them to `BLURAY_STORES` | By title |
+| **eBay** (new, buy-it-now listings; the total includes shipping) | Free key from [developer.ebay.com](https://developer.ebay.com): `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` (`EBAY_MARKETPLACE`, default `EBAY_US`) | By barcode, else by title |
+| **Amazon**, through [Keepa](https://keepa.com) (current price, 90-day average and low) | Paid Keepa API key: `KEEPA_API_KEY` (`KEEPA_DOMAIN`, default `1` = amazon.com) | By ASIN or barcode |
+
+Each offer says how it was matched. `barcode` and `asin` matches are the exact release. A
+`title` match only has the same name, so check the edition (and region). `title_partial` is
+weaker still (e.g. a TV season). Stores' formats are read from their titles.
+
+`BLURAY_STORES` is a comma-separated list of store hosts (default
+`www.gruv.com,www.deepdiscount.com`), or `none`. A store has to be on Shopify. Each store's
+`robots.txt` is read first and obeyed, searches go one per second per store, and answers are
+reused for an hour. Prices are in the store's currency (US dollars for the defaults).
+
+Pass the keys when registering the server:
+
+```bash
+claude mcp add bluray-collection -e EBAY_CLIENT_ID=… -e EBAY_CLIENT_SECRET=… -e KEEPA_API_KEY=… \
+  -- "$PWD/.venv/bin/bluray-collection-mcp" --data-dir "$PWD/data"
+```
+
+Not covered: Best Buy stopped selling discs in 2024. Amazon's own product API needs an
+Associates account with recent sales, and scraping Amazon is against its terms, so Amazon goes
+through Keepa. Walmart and Target have no API open to individuals. Criterion, Kino Lorber and
+Shout! Factory aren't on Shopify's public search.
 
 ## Configuration
 

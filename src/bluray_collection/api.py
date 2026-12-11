@@ -17,7 +17,7 @@ from . import __version__
 from .bookmarklet import install_page
 from .models import CollectionStatus, MediaFormat, Movie, MovieList, Stats
 from .normalize import format_from_name
-from .parsers import UnsupportedFileError, is_bluray_com_export
+from .parsers import UnsupportedFileError, extract_exporter_csv, is_bluray_com_export
 from .store import CollectionStore, EmptyExportError, ImportMode, SortField
 from .watcher import DownloadsWatcher
 
@@ -178,6 +178,7 @@ def create_app(
         data = await request.body()
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, f"The export is larger than {MAX_UPLOAD_BYTES >> 20} MB.")
+        data = extract_exporter_csv(data) or data  # the site prints the CSV inside a page
         if not is_bluray_com_export(data):
             raise HTTPException(
                 422,

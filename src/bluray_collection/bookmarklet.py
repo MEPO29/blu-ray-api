@@ -1,7 +1,8 @@
 """A bookmarklet: one click on your blu-ray.com collection page sends its CSV export here.
 
 It runs in your own browser tab on blu-ray.com and makes the same request as clicking the
-export link yourself, once per click. The API then receives the CSV from your browser.
+"Export as CSV" link yourself, once per click. That link does not download a file; it shows
+the CSV on a page, and the API reads the CSV out of it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,9 @@ import html
 import json
 from urllib.parse import quote
 
+# No // comments in here: the script is squeezed onto one line, which a // would cut short.
+# The category comes from the page's own "Export" link, so there is no prompt. The site answers
+# the export request with a page that prints the CSV; the API picks the CSV out of it.
 _SCRIPT = """(async () => {
   const api = %(api)s, key = %(key)s;
   const here = new URL(location.href);
@@ -19,9 +23,15 @@ _SCRIPT = """(async () => {
   }
   const user = here.searchParams.get("u");
   if (!user) { alert("Open your collection from your profile, so the address has u=..., then try again."); return; }
-  const category = here.searchParams.get("categoryid") || prompt("Which category? (the number after categoryid= in your export link)");
-  if (!category) return;
   try {
+    let category = here.searchParams.get("categoryid");
+    if (!category) {
+      const home = await fetch("/community/collection.php?u=" + encodeURIComponent(user), {credentials: "include"});
+      const link = new DOMParser().parseFromString(await home.text(), "text/html")
+        .querySelector('a[href*="action=export"]');
+      category = link && new URL(link.getAttribute("href"), location.href).searchParams.get("categoryid");
+    }
+    if (!category) { alert("Could not find your Export link on blu-ray.com. Are you signed in?"); return; }
     const exported = await fetch("/community/collection.php?u=" + encodeURIComponent(user) +
       "&categoryid=" + encodeURIComponent(category) + "&action=exportcsv", {credentials: "include"});
     const body = await exported.arrayBuffer();
