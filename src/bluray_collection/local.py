@@ -71,6 +71,20 @@ class LocalLists:
             self._save("additions.json", [*entries, entry])
         return entry
 
+    def update_addition(
+        self, entry_id: str, changes: dict[str, object], clear: set[str] = frozenset()
+    ) -> LocalAddition | None:
+        """Set the given fields and empty the ones in `clear`; the id and date added stay."""
+        with self._lock:
+            entries = self.additions()
+            for index, entry in enumerate(entries):
+                if entry.id == entry_id:
+                    data = entry.model_dump() | changes | {name: None for name in clear}
+                    entries[index] = LocalAddition.model_validate(data | {"id": entry.id})
+                    self._save("additions.json", entries)
+                    return entries[index]
+        return None
+
     def remove_addition(self, entry_id: str) -> LocalAddition | None:
         with self._lock:
             entries = self.additions()

@@ -45,7 +45,7 @@ def test_lists_tools(data_dir):
     tools = anyio.run(run)
     assert set(tools) == {
         "search_collection", "get_movie", "collection_stats", "reload_collection",
-        "add_to_collection", "list_local_additions", "remove_local_addition",
+        "add_to_collection", "list_local_additions", "update_local_addition", "remove_local_addition",
         "add_to_wishlist", "list_wishlist", "remove_from_wishlist",
         "price_sources", "check_prices", "find_wishlist_deals", "find_upgrades",
     }
@@ -173,3 +173,25 @@ def test_broken_additions_file_does_not_hide_exports(data_dir):
     status = CollectionStore(data_dir).reload()
     assert status.total == 6
     assert status.sources[-1].kind == "local" and "Could not read it" in status.sources[-1].warnings[0]
+
+
+def test_update_local_addition(call):
+    entry = call("add_to_collection", title="Citizen Kane", studio="Criterion", comment="format not checked")["added"]
+    updated = call("update_local_addition", addition_id=entry["id"], format="4k", barcode="715515298612",
+                   clear=["comment"])
+    assert updated["updated"] == {
+        "id": entry["id"], "title": "Citizen Kane", "format": "4K Ultra HD", "studio": "Criterion",
+        "upc": "715515298612", "ean": "0715515298612", "added_date": entry["added_date"],
+    }
+    assert updated["movie_id"] == "upc-715515298612"
+    assert call("search_collection", query="citizen kane", formats=["4k"])["total"] == 1
+
+    cleared = call("update_local_addition", addition_id=entry["id"], clear=["barcode", "studio"])["updated"]
+    assert "upc" not in cleared and "ean" not in cleared and "studio" not in cleared
+
+    with pytest.raises(ToolFailed, match="Nothing to change"):
+        call("update_local_addition", addition_id=entry["id"])
+    with pytest.raises(ToolFailed, match="No local addition"):
+        call("update_local_addition", addition_id="add-nope", title="X")
+    with pytest.raises(ToolFailed, match="Unknown format"):
+        call("update_local_addition", addition_id=entry["id"], format="vhs")

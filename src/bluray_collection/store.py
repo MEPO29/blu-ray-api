@@ -199,6 +199,15 @@ class CollectionStore:
             self._snapshot = self._load_all()
         return entry, self.movie_for_addition(entry.id)
 
+    def update_local(
+        self, entry_id: str, changes: dict[str, object], clear: set[str] = frozenset()
+    ) -> LocalAddition | None:
+        entry = self.local.update_addition(entry_id, changes, clear)
+        if entry is not None:
+            with self._lock:
+                self._snapshot = self._load_all()
+        return entry
+
     def remove_local(self, entry_id: str) -> LocalAddition | None:
         entry = self.local.remove_addition(entry_id)
         if entry is not None:

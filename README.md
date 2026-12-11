@@ -253,7 +253,7 @@ paths:
 | `collection_stats`      | Same as `GET /stats`                                                         |
 | `reload_collection`     | Re-read the data folder after a fresh export                                 |
 | `add_to_collection`     | Record a new purchase locally (see below)                                    |
-| `list_local_additions`, `remove_local_addition` | The locally added movies                             |
+| `list_local_additions`, `update_local_addition`, `remove_local_addition` | The locally added movies: list, correct (only the fields given change; `clear` empties fields) or remove |
 | `add_to_wishlist`, `list_wishlist`, `remove_from_wishlist` | A wishlist, with what you already own matched by barcode or ASIN |
 
 **Additions stay on this computer.** blu-ray.com can't be written to, so `add_to_collection`

@@ -201,6 +201,49 @@ def create_server(
             )
         return {"total": len(items), "additions": items}
 
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+                                             idempotent_hint=True, open_world_hint=False))
+    def update_local_addition(
+        addition_id: Annotated[str, Field(description="An id from list_local_additions, e.g. 'add-1a2b3c4d'.")],
+        title: Annotated[str | None, Field(min_length=1)] = None,
+        format: FormatName = None,
+        barcode: Barcode = None,
+        asin: Asin = None,
+        year: Annotated[int | None, Field(ge=1880, le=2100)] = None,
+        studio: str | None = None,
+        casing: str | None = None,
+        retailer: str | None = None,
+        price: Annotated[float | None, Field(ge=0)] = None,
+        comment: str | None = None,
+        watched: bool | None = None,
+        clear: Annotated[list[Literal[
+            "format", "barcode", "asin", "year", "studio", "casing", "retailer", "price", "comment", "watched"
+        ]] | None, Field(description="Fields to empty.")] = None,
+    ) -> dict:
+        """Correct a movie in the local additions list: only the fields given change. Movies from
+        blu-ray.com exports can't be edited here; the user edits those on blu-ray.com."""
+        changes: dict[str, object] = {
+            name: value for name, value in {
+                "title": title.strip() if title else None, "format": _format(format), "asin": _asin(asin),
+                "year": year, "studio": studio, "casing": casing, "retailer": retailer, "price": price,
+                "comment": comment, "watched": watched,
+            }.items() if value is not None
+        }
+        if barcode:
+            changes["upc"], changes["ean"] = _barcode(barcode)
+        emptied = set(clear or [])
+        if "barcode" in emptied:
+            emptied = (emptied - {"barcode"}) | {"upc", "ean"}
+        if not changes and not emptied:
+            raise ToolError("Nothing to change: give at least one field, or fields to clear.")
+        if emptied & {"upc", "ean"} and barcode:
+            raise ToolError("Give a barcode or clear it, not both.")
+        entry = store.update_local(addition_id, changes, emptied)
+        if entry is None:
+            raise ToolError(f"No local addition with id {addition_id!r}. See list_local_additions.")
+        movie = store.movie_for_addition(entry.id)
+        return {"updated": entry.model_dump(mode="json", exclude_none=True), "movie_id": movie.id if movie else None}
+
     @server.tool(annotations=REMOVE)
     def remove_local_addition(
         addition_id: Annotated[str, Field(description="An id from list_local_additions, e.g. 'add-1a2b3c4d'.")],
